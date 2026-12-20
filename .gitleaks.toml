@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "placeholder di env-redact"
+regexes = ['''_PLACEHOLDER''']

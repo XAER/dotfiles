@@ -1,0 +1,180 @@
+# ---------- OS / Homebrew ----------
+if [[ "$OSTYPE" == darwin* ]]; then
+  IS_MAC=1
+  if   [[ -x /opt/homebrew/bin/brew ]]; then eval "$(/opt/homebrew/bin/brew shellenv)"
+  elif [[ -x /usr/local/bin/brew    ]]; then eval "$(/usr/local/bin/brew shellenv)"
+  fi
+  ZSH_SHARE="${HOMEBREW_PREFIX}/share"
+  export HOMEBREW_CURLRC=1
+else
+  IS_LINUX=1
+  ZSH_SHARE=/usr/share
+fi
+
+# ---------- PATH (senza duplicati) ----------
+typeset -U path PATH
+path=(
+  $HOME/.local/bin
+  $HOME/.cargo/bin
+  $HOME/go/bin
+  $path
+)
+[[ -d $HOME/.spicetify  ]] && path+=($HOME/.spicetify)
+[[ -d $HOME/.stripe/bin ]] && path=($HOME/.stripe/bin $path)
+export PATH
+
+# ---------- Solo macOS: toolchain Homebrew ----------
+if [[ -n $IS_MAC ]]; then
+  # GNU coreutils al posto dei BSD
+  [[ -d $HOMEBREW_PREFIX/opt/coreutils/libexec/gnubin ]] && \
+    path=($HOMEBREW_PREFIX/opt/coreutils/libexec/gnubin $path)
+
+  # Java 17
+  if [[ -d $HOMEBREW_PREFIX/opt/openjdk@17 ]]; then
+    export JAVA_HOME="$HOMEBREW_PREFIX/opt/openjdk@17"
+    path=($JAVA_HOME/bin $path)
+  fi
+
+  # Ruby (brew) + gem bin
+  if [[ -d $HOMEBREW_PREFIX/opt/ruby/bin ]]; then
+    path=($HOMEBREW_PREFIX/opt/ruby/bin $path)
+    path=("$(gem environment gemdir)/bin" $path)
+  fi
+fi
+
+# ---------- Android SDK ----------
+if [[ -n $IS_MAC ]]; then
+  ANDROID_HOME="$HOME/Library/Android/sdk"
+else
+  ANDROID_HOME="$HOME/Android/Sdk"
+fi
+if [[ -d $ANDROID_HOME ]]; then
+  export ANDROID_HOME
+  path+=($ANDROID_HOME/emulator $ANDROID_HOME/cmdline-tools/latest/bin $ANDROID_HOME/platform-tools)
+fi
+
+# ---------- History ----------
+HISTFILE=~/.zsh_history
+HISTSIZE=50000
+SAVEHIST=50000
+setopt share_history hist_ignore_all_dups
+
+# ---------- Completion ----------
+autoload -Uz compinit && compinit
+
+# ---------- Tool / alias ----------
+if   command -v batcat >/dev/null; then alias cat='batcat --paging=never'
+elif command -v bat    >/dev/null; then alias cat='bat --paging=never'
+fi
+command -v eza >/dev/null && {
+  alias ls='eza --icons'
+  alias ll='eza -l --icons --git'
+}
+alias k='kubectl'
+alias dc='docker compose'
+alias python=python3
+
+# Clipboard: nativa su macOS, shim Wayland su Linux
+if [[ -n $IS_LINUX ]] && command -v wl-copy >/dev/null; then
+  alias pbcopy='wl-copy'
+  alias pbpaste='wl-paste'
+fi
+
+# ---------- nvm ----------
+export NVM_DIR="$HOME/.nvm"
+if   [[ -s $NVM_DIR/nvm.sh ]]; then
+  source "$NVM_DIR/nvm.sh"
+  [[ -s $NVM_DIR/bash_completion ]] && source "$NVM_DIR/bash_completion"
+elif [[ -n $HOMEBREW_PREFIX && -s $HOMEBREW_PREFIX/opt/nvm/nvm.sh ]]; then
+  source "$HOMEBREW_PREFIX/opt/nvm/nvm.sh"
+  [[ -s $HOMEBREW_PREFIX/opt/nvm/etc/bash_completion.d/nvm ]] && \
+    source "$HOMEBREW_PREFIX/opt/nvm/etc/bash_completion.d/nvm"
+fi
+
+# ---------- env-redact ----------
+env-redact() {
+  local input_file="${1:-.env}"
+  local output_file="$2"
+
+  if [[ ! -f "$input_file" ]]; then
+    echo "Errore: file '$input_file' non trovato." >&2
+    return 1
+  fi
+
+  local redacted
+  redacted="$(
+    awk '
+      # Mantieni righe vuote e commenti così come sono
+      /^[[:space:]]*$/ || /^[[:space:]]*#/ {
+        print
+        next
+      }
+
+      # Righe KEY=VALUE (gestisce anche eventuale "export " iniziale)
+      {
+        line = $0
+        prefix = ""
+        if (line ~ /^[[:space:]]*export[[:space:]]+/) {
+          match(line, /^[[:space:]]*export[[:space:]]+/)
+          prefix = substr(line, 1, RLENGTH)
+          line = substr(line, RLENGTH + 1)
+        }
+
+        eq_pos = index(line, "=")
+        if (eq_pos == 0) {
+          print $0
+          next
+        }
+
+        key = substr(line, 1, eq_pos - 1)
+        val = substr(line, eq_pos + 1)
+
+        # Rimuovi eventuali apici esterni per ispezionare il valore
+        clean_val = val
+        gsub(/^[[:space:]]*["'\'']|["'\''][[:space:]]*$/, "", clean_val)
+
+        # Regole di redazione personalizzabili per chiave o prefisso valore
+        if (key == "SUPABASE_URL") {
+          placeholder = "https://URL"
+        } else if (key == "SUPABASE_ANON_KEY" || clean_val ~ /^sb_publishable_/) {
+          placeholder = "sb_publishable_ASDASD"
+        } else if (key == "STRIPE_PUBLISHABLE_KEY" || clean_val ~ /^pk_(test|live)_/) {
+          if (clean_val ~ /^pk_test_/) placeholder = "pk_test_PLACEHOLDER"
+          else placeholder = "pk_live_PLACEHOLDER"
+        } else if (key == "APPLE_PAY_MERCHANT_ID" || clean_val ~ /^merchant\./) {
+          placeholder = "merchant.it.PLACEHOLDER"
+        } else if (key == "STRIPE_SECRET_KEY" || clean_val ~ /^sk_(test|live)_/) {
+          if (clean_val ~ /^sk_test_/) placeholder = "sk_test_PLACEHOLDER"
+          else placeholder = "sk_live_PLACEHOLDER"
+        } else if (key == "GOOGLE_PAY_TEST_ENV") {
+          placeholder = "false"
+        } else {
+          placeholder = "PLACEHOLDER"
+        }
+
+        print prefix key "=" placeholder
+      }
+    ' "$input_file"
+  )"
+
+  if [[ -n "$output_file" ]]; then
+    printf '%s\n' "$redacted" > "$output_file"
+    echo "Salvato in: $output_file"
+  else
+    printf '%s\n' "$redacted"
+  fi
+}
+alias redact="env-redact"
+
+# ---------- Integrazioni shell (una volta sola) ----------
+command -v fzf      >/dev/null && source <(fzf --zsh)
+command -v zoxide   >/dev/null && eval "$(zoxide init zsh)"
+command -v starship >/dev/null && eval "$(starship init zsh)"
+
+[[ -f ~/.zshrc.local ]] && source ~/.zshrc.local
+
+# ---------- Plugin (syntax-highlighting SEMPRE per ultimo) ----------
+[[ -r $ZSH_SHARE/zsh-autosuggestions/zsh-autosuggestions.zsh ]] && \
+  source $ZSH_SHARE/zsh-autosuggestions/zsh-autosuggestions.zsh
+[[ -r $ZSH_SHARE/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh ]] && \
+  source $ZSH_SHARE/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
