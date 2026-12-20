@@ -167,7 +167,15 @@ env-redact() {
 alias redact="env-redact"
 
 # ---------- Integrazioni shell (una volta sola) ----------
-command -v fzf      >/dev/null && source <(fzf --zsh)
+if command -v fzf >/dev/null; then
+  if fzf --zsh >/dev/null 2>&1; then
+    source <(fzf --zsh)
+  else  # fzf < 0.48, per esempio da apt su Ubuntu/WSL
+    for f in /usr/share/doc/fzf/examples/key-bindings.zsh /usr/share/doc/fzf/examples/completion.zsh; do
+      [[ -r $f ]] && source "$f"
+    done
+  fi
+fi
 command -v zoxide   >/dev/null && eval "$(zoxide init zsh)"
 command -v starship >/dev/null && eval "$(starship init zsh)"
 
